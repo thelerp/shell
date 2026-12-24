@@ -1,0 +1,8 @@
+build/
+build-*/
+.cache/
+.ccache/
+compile_commands.json
+*.swp
+*~
+.DS_Store
