@@ -1,0 +1,118 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+include(CMakeParseArguments)
+
+find_dependency(Qt6 REQUIRED COMPONENTS Core Gui Quick)
+find_dependency(LerpKit REQUIRED)
+
+get_filename_component(_LERP_PLUGIN_SDK_PREFIX "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(LERP_PLUGIN_SDK_PREFIX "${_LERP_PLUGIN_SDK_PREFIX}")
+
+if(NOT TARGET Lerp::PluginSDK)
+    add_library(Lerp::PluginSDK INTERFACE IMPORTED)
+    set_target_properties(Lerp::PluginSDK PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${_LERP_PLUGIN_SDK_PREFIX}/include;${_LERP_PLUGIN_SDK_PREFIX}/include/lerp/shell"
+        INTERFACE_COMPILE_FEATURES "cxx_std_23"
+    )
+    if(TARGET Lerp::Kit)
+        set(_LERP_KIT_DEP Lerp::Kit)
+    else()
+        set(_LERP_KIT_DEP LerpKit::LerpKit)
+    endif()
+    target_link_libraries(Lerp::PluginSDK INTERFACE
+        ${_LERP_KIT_DEP}
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Quick
+    )
+endif()
+
+# Declares a native C++23 Lerp shell plugin with hidden symbol visibility,
+# AUTOMOC, RPATH to the installed Lerp runtime, and install targets.
+#
+# Usage:
+#   lerp_add_plugin(my-plugin
+#       PLUGIN_ID org.example.myplugin
+#       [OUTPUT_NAME lerp-plugin-myplugin]
+#       [MANIFEST manifest.json]
+#       SOURCES MyPlugin.cpp ...
+#   )
+function(lerp_add_plugin target_name)
+    cmake_parse_arguments(ARG "" "PLUGIN_ID;OUTPUT_NAME;MANIFEST" "SOURCES" ${ARGN})
+    if(NOT ARG_PLUGIN_ID)
+        message(FATAL_ERROR "lerp_add_plugin(${target_name}): PLUGIN_ID is required")
+    endif()
+    if(NOT ARG_SOURCES)
+        message(FATAL_ERROR "lerp_add_plugin(${target_name}): SOURCES is required")
+    endif()
+    if(NOT ARG_OUTPUT_NAME)
+        string(REPLACE "." "_" _default_out "${ARG_PLUGIN_ID}")
+        set(ARG_OUTPUT_NAME "${_default_out}")
+    endif()
+    if(NOT ARG_MANIFEST)
+        set(ARG_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/manifest.json")
+    endif()
+
+    add_library(${target_name} MODULE ${ARG_SOURCES})
+    target_link_libraries(${target_name} PRIVATE Lerp::PluginSDK)
+    target_compile_options(${target_name} PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Wconversion
+        -Wsign-conversion
+    )
+    target_link_options(${target_name} PRIVATE
+        -Wl,--as-needed
+        -Wl,--exclude-libs,ALL
+    )
+    set(_lerp_rpath "${LERP_PLUGIN_SDK_PREFIX}/lib;$ORIGIN")
+    if(NOT "${LERP_PLUGIN_SDK_PREFIX}" STREQUAL "/opt/lerp/current")
+        set(_lerp_rpath "/opt/lerp/current/lib;${LERP_PLUGIN_SDK_PREFIX}/lib;$ORIGIN")
+    endif()
+    set_target_properties(${target_name} PROPERTIES
+        AUTOMOC ON
+        POSITION_INDEPENDENT_CODE ON
+        PREFIX "lib"
+        OUTPUT_NAME "${ARG_OUTPUT_NAME}"
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+        BUILD_WITH_INSTALL_RPATH ON
+        BUILD_RPATH "${_lerp_rpath}"
+        INSTALL_RPATH "${_lerp_rpath}"
+        INSTALL_RPATH_USE_LINK_PATH OFF
+    )
+
+    set(_plugin_install_dir "$ENV{HOME}/.config/lerp/plugins/${ARG_PLUGIN_ID}")
+    install(TARGETS ${target_name} LIBRARY DESTINATION "${_plugin_install_dir}")
+    if(EXISTS "${ARG_MANIFEST}")
+        install(FILES "${ARG_MANIFEST}" DESTINATION "${_plugin_install_dir}")
+    endif()
+
+    # Cross-distro release tarball target: `<id>-linux-<arch>.tar.zst` (or .tar.gz fallback).
+    set(_bundle_stage "${CMAKE_CURRENT_BINARY_DIR}/_bundle_${target_name}")
+    set(_bundle_out "${CMAKE_CURRENT_BINARY_DIR}/${ARG_PLUGIN_ID}-linux-${CMAKE_SYSTEM_PROCESSOR}.tar.zst")
+    set(_bundle_cmd
+        "${CMAKE_COMMAND}" -E rm -rf "${_bundle_stage}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_bundle_stage}"
+        COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${target_name}>" "${_bundle_stage}/$<TARGET_FILE_NAME:${target_name}>"
+    )
+    if(EXISTS "${ARG_MANIFEST}")
+        list(APPEND _bundle_cmd COMMAND "${CMAKE_COMMAND}" -E copy "${ARG_MANIFEST}" "${_bundle_stage}/manifest.json")
+    endif()
+    if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/translations")
+        list(APPEND _bundle_cmd COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/translations" "${_bundle_stage}/translations")
+    endif()
+    add_custom_target(${target_name}_bundle
+        COMMAND ${_bundle_cmd}
+        COMMAND "${CMAKE_COMMAND}" -E chdir "${_bundle_stage}"
+                "${CMAKE_COMMAND}" -E tar cf "${_bundle_out}" --zstd --format=gnutar .
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+        DEPENDS ${target_name}
+        COMMENT "Packaging cross-distro plugin bundle ${_bundle_out}"
+        VERBATIM
+    )
+endfunction()
+
+check_required_components(LerpPluginSDK)
