@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "id": "lerp",
+  "name": "Lerp",
+  "description": "Top menu bar with a floating bottom dock and centered Spotlight launcher.",
+  "layout": {
+    "version": 1,
+    "presetId": "lerp",
+    "overlays": {
+      "launcherAnchor": "center",
+      "controlCenterAnchor": "top-end",
+      "notificationsAnchor": "top-end"
+    },
+    "panels": [
+      {
+        "id": "top-bar",
+        "enabled": true,
+        "edge": "top",
+        "lengthMode": "fill",
+        "alignment": "center",
+        "thicknessPx": 28,
+        "floating": false,
+        "edgeMarginPx": 0,
+        "cornerRadiusPx": 0,
+        "paddingPx": 8,
+        "spacingPx": 4,
+        "visibility": "always-visible",
+        "opacityMode": "adaptive",
+        "keepStyleOnMaximize": true,
+        "exclusiveZone": true,
+        "output": { "kind": "all" },
+        "start": [
+          { "id": "builtin.logo" },
+          { "id": "builtin.workspaces" },
+          { "id": "builtin.plugins", "config": { "section": "left" } }
+        ],
+        "center": [
+          { "id": "builtin.plugins", "config": { "section": "center" } }
+        ],
+        "end": [
+          { "id": "builtin.tray" },
+          { "id": "builtin.plugins", "config": { "section": "right-begin" } },
+          { "id": "builtin.bluetooth" },
+          { "id": "builtin.volume" },
+          { "id": "builtin.keyboard" },
+          { "id": "builtin.recording" },
+          { "id": "builtin.battery" },
+          { "id": "builtin.wifi" },
+          { "id": "builtin.search" },
+          { "id": "builtin.a11y" },
+          { "id": "builtin.control-center" },
+          { "id": "builtin.plugins", "config": { "section": "right" } },
+          { "id": "builtin.clock" },
+          { "id": "builtin.privacy" }
+        ]
+      },
+      {
+        "id": "dock",
+        "enabled": true,
+        "edge": "bottom",
+        "lengthMode": "fit-content",
+        "alignment": "center",
+        "thicknessPx": 69,
+        "floating": true,
+        "edgeMarginPx": 6,
+        "cornerRadiusPx": 18,
+        "paddingPx": 10,
+        "spacingPx": 6,
+        "visibility": "dodge-windows",
+        "autoHide": {
+          "waitMs": 450,
+          "transitionMs": 200,
+          "unhideDelayMs": 120,
+          "edgeHandlePx": 4
+        },
+        "opacityMode": "translucent",
+        "keepStyleOnMaximize": true,
+        "exclusiveZone": true,
+        "output": { "kind": "all" },
+        "center": [
+          { "id": "builtin.dock-apps" }
+        ]
+      }
+    ]
+  }
+}
