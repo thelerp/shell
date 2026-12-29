@@ -43,7 +43,7 @@ public:
     [[nodiscard]] const InstalledApp* findById(QStringView rawId) const;
 
     // Broad O(1) lookup for live Wayland windows (exact ID, normalized ID, StartupWMClass,
-    // Exec basename, or reverse-DNS tail segment).
+    // Exec basename, unique canonical Exec symlink target, or reverse-DNS tail segment).
     [[nodiscard]] const InstalledApp* findForWindow(QStringView appClass,
                                                     QStringView initialClass = {}) const;
 
@@ -71,6 +71,7 @@ private:
     std::unordered_map<QString, qsizetype> m_byNormId;
     std::unordered_map<QString, qsizetype> m_byWmClass;
     std::unordered_map<QString, qsizetype> m_byExecBase;
+    std::unordered_map<QString, qsizetype> m_byExecTarget;
     std::unordered_map<QString, qsizetype> m_byTail;
 
     QFileSystemWatcher m_appDirsWatcher;

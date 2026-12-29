@@ -1,3 +1,4 @@
+#include "platform/AppCatalog.hpp"
 #include "platform/SystemActions.hpp"
 
 #include <QDir>
@@ -6,6 +7,8 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <QtTest>
+
+#include <optional>
 
 using namespace lerp::shell;
 
@@ -17,6 +20,27 @@ bool writeDesktopFile(const QString& path, const QByteArray& content) {
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
     return f.write(content) == static_cast<qint64>(content.size());
 }
+
+struct ScopedEnvVar {
+    QByteArray name;
+    std::optional<QByteArray> prev;
+
+    ScopedEnvVar(const char* key, const QByteArray& value)
+        : name(key) {
+        if (qEnvironmentVariableIsSet(key)) {
+            prev = qgetenv(key);
+        }
+        qputenv(key, value);
+    }
+
+    ~ScopedEnvVar() {
+        if (prev.has_value()) {
+            qputenv(name.constData(), *prev);
+        } else {
+            qunsetenv(name.constData());
+        }
+    }
+};
 
 } // namespace
 
@@ -221,6 +245,63 @@ private slots:
             QVERIFY(!seenIds.contains(norm));
             seenIds.insert(norm);
         }
+    }
+
+    void appCatalogMatchesUniqueSymlinkExecTarget() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+
+        const QString dataHome = root.filePath(QStringLiteral("data"));
+        const QString configHome = root.filePath(QStringLiteral("config"));
+        const QString appsDir = dataHome + QStringLiteral("/applications");
+        QVERIFY(QDir().mkpath(appsDir));
+        QVERIFY(QDir().mkpath(configHome));
+
+        auto addApp = [&](const QString& id, const QString& targetRel, const QString& linkRel,
+                          const QByteArray& execPrefix = {}, const QByteArray& extraFields = {}) {
+            const QString target = root.filePath(targetRel);
+            const QString link = root.filePath(linkRel);
+            QDir().mkpath(QFileInfo(target).absolutePath());
+            QDir().mkpath(QFileInfo(link).absolutePath());
+            if (!QFileInfo::exists(target)) {
+                QFile f(target);
+                QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            }
+            QVERIFY(QFile::link(target, link));
+            QVERIFY(writeDesktopFile(
+                appsDir + QLatin1Char('/') + id + QStringLiteral(".desktop"),
+                QByteArray("[Desktop Entry]\nType=Application\nName=") + id.toUtf8()
+                    + "\nIcon=" + id.toUtf8() + "\n" + extraFields
+                    + "Exec=" + execPrefix + link.toUtf8() + " %U\n"));
+        };
+
+        addApp(QStringLiteral("acme-widget"), QStringLiteral("opt/acme/acme-widget-bin"),
+               QStringLiteral("bin/acme-widget"), {}, "StartupWMClass=AcmeWidget\n");
+        addApp(QStringLiteral("acme-env"), QStringLiteral("opt/envapp/acme-env-real"),
+               QStringLiteral("bin/acme-env-link"), "env FOO=1 ");
+        addApp(QStringLiteral("acme-shared-a"), QStringLiteral("opt/shared/acme-shared-launcher"),
+               QStringLiteral("bin/acme-shared-a"));
+        addApp(QStringLiteral("acme-shared-b"), QStringLiteral("opt/shared/acme-shared-launcher"),
+               QStringLiteral("bin/acme-shared-b"));
+        addApp(QStringLiteral("acme-shell-wrapper"), QStringLiteral("opt/shells/bash"),
+               QStringLiteral("bin/acme-shell-wrapper"));
+
+        const ScopedEnvVar dataGuard("XDG_DATA_HOME", dataHome.toUtf8());
+        const ScopedEnvVar cfgGuard("XDG_CONFIG_HOME", configHome.toUtf8());
+
+        AppCatalog catalog;
+
+        const InstalledApp* uniqueMatch = catalog.findForWindow(QStringLiteral("acme-widget-bin"));
+        QVERIFY(uniqueMatch != nullptr);
+        QCOMPARE(uniqueMatch->id, QStringLiteral("acme-widget"));
+        QCOMPARE(uniqueMatch->icon, QStringLiteral("acme-widget"));
+
+        const InstalledApp* envMatch = catalog.findForWindow(QStringLiteral("acme-env-real"));
+        QVERIFY(envMatch != nullptr);
+        QCOMPARE(envMatch->id, QStringLiteral("acme-env"));
+
+        QCOMPARE(catalog.findForWindow(QStringLiteral("acme-shared-launcher")), nullptr);
+        QCOMPARE(catalog.findForWindow(QStringLiteral("bash")), nullptr);
     }
 
     void systemActionsHandlesEmptyInputsSafely() {

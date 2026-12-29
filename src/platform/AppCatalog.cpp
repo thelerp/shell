@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QStandardPaths>
 
 namespace lerp::shell {
 
@@ -14,6 +15,52 @@ namespace {
 QString tailSegment(const QString& norm) {
     const qsizetype dot = norm.lastIndexOf(u'.');
     return (dot >= 0 && dot + 1 < norm.size()) ? norm.mid(dot + 1) : QString();
+}
+
+QString resolveExecBinary(const QStringList& argv) {
+    qsizetype idx = 0;
+    if (idx < argv.size() && QFileInfo(argv[idx]).fileName() == QLatin1String("env")) {
+        ++idx;
+        while (idx < argv.size()) {
+            const QString& tok = argv[idx];
+            if (tok == QLatin1String("--")) {
+                ++idx;
+                break;
+            }
+            if (tok.startsWith(u'-') || tok.contains(u'=')) {
+                ++idx;
+                continue;
+            }
+            break;
+        }
+    }
+    return idx < argv.size() ? argv[idx] : QString();
+}
+
+bool isGenericExecTarget(QStringView name) {
+    static constexpr QLatin1StringView kGeneric[]{
+        QLatin1StringView("sh"), QLatin1StringView("bash"), QLatin1StringView("dash"),
+        QLatin1StringView("zsh"), QLatin1StringView("fish"), QLatin1StringView("env"),
+        QLatin1StringView("python"), QLatin1StringView("python3"),
+        QLatin1StringView("node"), QLatin1StringView("electron"), QLatin1StringView("java"),
+    };
+    for (const QLatin1StringView g : kGeneric) {
+        if (name == g) return true;
+    }
+    return false;
+}
+
+QString canonicalExecTarget(const QString& cmd) {
+    const QString path = (!QDir::isAbsolutePath(cmd) && !cmd.contains(u'/'))
+        ? QStandardPaths::findExecutable(cmd)
+        : cmd;
+    if (path.isEmpty()) return {};
+    const QFileInfo fi(path);
+    if (!fi.isSymLink()) return {};
+    const QString canonical = fi.canonicalFilePath();
+    if (canonical.isEmpty()) return {};
+    const QString target = normalizeAppId(QFileInfo(canonical).fileName());
+    return isGenericExecTarget(target) ? QString() : target;
 }
 
 QStringList candidateDesktopDirs() {
@@ -88,6 +135,7 @@ void AppCatalog::rebuild() {
     m_byNormId.clear();
     m_byWmClass.clear();
     m_byExecBase.clear();
+    m_byExecTarget.clear();
     m_byTail.clear();
 
     for (qsizetype i = 0; i < m_allApps.size(); ++i) {
@@ -106,9 +154,13 @@ void AppCatalog::rebuild() {
         if (!app.startupWmClass.isEmpty()) {
             m_byWmClass.try_emplace(normalizeAppId(app.startupWmClass), i);
         }
-        if (const QStringList argv = parseDesktopExec(app.exec); !argv.isEmpty()) {
-            if (const QString base = normalizeAppId(QFileInfo(argv.first()).fileName()); !base.isEmpty()) {
-                m_byExecBase.try_emplace(base, i);
+        if (const QString cmd = resolveExecBinary(parseDesktopExec(app.exec)); !cmd.isEmpty()) {
+            const QString base = normalizeAppId(QFileInfo(cmd).fileName());
+            if (!base.isEmpty()) m_byExecBase.try_emplace(base, i);
+            if (const QString target = canonicalExecTarget(cmd); !target.isEmpty() && target != base) {
+                if (const auto [it, inserted] = m_byExecTarget.try_emplace(target, i); !inserted) {
+                    it->second = -1;
+                }
             }
         }
     }
@@ -129,15 +181,22 @@ const InstalledApp* AppCatalog::findById(QStringView rawId) const {
 
 const InstalledApp* AppCatalog::lookupSingle(QStringView raw) const {
     if (const InstalledApp* byId = findById(raw)) return byId;
-    const QString norm = normalizeAppId(raw.toString());
+    const QString norm = normalizeAppId(raw);
     if (norm.isEmpty()) return nullptr;
-    if (const auto it = m_byWmClass.find(norm); it != m_byWmClass.end()) return &m_allApps[it->second];
-    if (const auto it = m_byExecBase.find(norm); it != m_byExecBase.end()) return &m_allApps[it->second];
-    if (const auto it = m_byTail.find(norm); it != m_byTail.end()) return &m_allApps[it->second];
+    auto findIn = [this](const std::unordered_map<QString, qsizetype>& map, const QString& key)
+        -> const InstalledApp* {
+        const auto it = map.find(key);
+        return (it != map.end() && it->second >= 0) ? &m_allApps[it->second] : nullptr;
+    };
+    if (const auto* m = findIn(m_byWmClass, norm)) return m;
+    if (const auto* m = findIn(m_byExecBase, norm)) return m;
+    if (const auto* m = findIn(m_byExecTarget, norm)) return m;
+    if (const auto* m = findIn(m_byTail, norm)) return m;
     if (const QString tail = tailSegment(norm); !tail.isEmpty()) {
-        if (const auto it = m_byNormId.find(tail); it != m_byNormId.end()) return &m_allApps[it->second];
-        if (const auto it = m_byExecBase.find(tail); it != m_byExecBase.end()) return &m_allApps[it->second];
-        if (const auto it = m_byTail.find(tail); it != m_byTail.end()) return &m_allApps[it->second];
+        if (const auto* m = findIn(m_byNormId, tail)) return m;
+        if (const auto* m = findIn(m_byExecBase, tail)) return m;
+        if (const auto* m = findIn(m_byExecTarget, tail)) return m;
+        if (const auto* m = findIn(m_byTail, tail)) return m;
     }
     return nullptr;
 }
