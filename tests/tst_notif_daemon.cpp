@@ -1,3 +1,4 @@
+#include "overlays/NotificationGrouping.hpp"
 #include "platform/NotifDaemon.hpp"
 
 #include <QColor>
@@ -22,6 +23,9 @@ private slots:
     void activeToastCap();
     void expiryTimerAutoClosesTimedToasts();
     void decodeImageDataRgbAndRgbaAndInvalid();
+    void removeHistoryIdsBatchEmitsOnce();
+    void notificationGroupingCollapseExpandAndFallbackKeys();
+    void backdropMaskFeatheringAndSolidEdges();
 };
 
 void TestNotifDaemon::pushAndHintsAndTimeouts() {
@@ -428,6 +432,124 @@ void TestNotifDaemon::decodeImageDataRgbAndRgbaAndInvalid() {
     QVERIFY(NotifDaemon::decodeImageData(2, 2, 4, false, 8, 3, rgb).isNull());
     QVERIFY(NotifDaemon::decodeImageData(2, 2, 8, true, 8, 4, QByteArray(4, '\0')).isNull());
     QVERIFY(NotifDaemon::decodeImageHint(QVariant(42)).isNull());
+}
+
+void TestNotifDaemon::removeHistoryIdsBatchEmitsOnce() {
+    NotifDaemon daemon;
+    const quint32 id1 = daemon.pushNotification(QStringLiteral("Slack"), 0, {}, QStringLiteral("One"), {}, {}, {}, 0);
+    const quint32 id2 = daemon.pushNotification(QStringLiteral("Mail"), 0, {}, QStringLiteral("Two"), {}, {}, {}, 0);
+    const quint32 id3 = daemon.pushNotification(QStringLiteral("Slack"), 0, {}, QStringLiteral("Three"), {}, {}, {}, 0);
+
+    QSignalSpy histSpy(&daemon, &NotifDaemon::historyChanged);
+    daemon.removeHistoryIds({id1, id3, 9999U});
+    QCOMPARE(histSpy.count(), 1);
+    QCOMPARE(daemon.history().size(), 1);
+    QCOMPARE(daemon.history().front().id, id2);
+
+    // Non-matching or empty list must not emit.
+    daemon.removeHistoryIds({});
+    daemon.removeHistoryIds({12345U});
+    QCOMPARE(histSpy.count(), 1);
+}
+
+void TestNotifDaemon::notificationGroupingCollapseExpandAndFallbackKeys() {
+    QVector<NotificationItem> history;
+    auto push = [&](quint32 id, const QString& app, const QString& summary) {
+        NotificationItem it;
+        it.id = id;
+        it.appName = app;
+        it.summary = summary;
+        history.push_back(it);
+    };
+
+    // Newest-first order: Slack(10), Mail(9), Slack(8), empty-app(7), Slack(6), empty-app(5), Mail(4)
+    push(10, QStringLiteral("Slack"), QStringLiteral("Newest Slack"));
+    push(9, QStringLiteral("  Mail  "), QStringLiteral("Newest Mail"));
+    push(8, QStringLiteral("Slack"), QStringLiteral("Middle Slack"));
+    push(7, QStringLiteral("   "), QStringLiteral("Nameless A"));
+    push(6, QStringLiteral("Slack"), QStringLiteral("Oldest Slack"));
+    push(5, QString(), QStringLiteral("Nameless B"));
+    push(4, QStringLiteral("Mail"), QStringLiteral("Older Mail"));
+
+    // All collapsed: groups ordered by newest notification [Slack(3), Mail(2), #7(1), #5(1)].
+    const QVector<NotificationDisplayRow> collapsed = buildNotificationDisplayRows(history, {});
+    QCOMPARE(collapsed.size(), 4);
+
+    QVERIFY(!collapsed[0].isHeader);
+    QCOMPARE(collapsed[0].groupKey, QStringLiteral("Slack"));
+    QCOMPARE(collapsed[0].item.id, 10U);
+    QCOMPARE(collapsed[0].stackCount, 3);
+    QCOMPARE(collapsed[0].stackLayers(), 2);
+    QCOMPARE(collapsed[0].stackPeekHeight(), 19.0);
+    QCOMPARE(collapsed[0].nids, (QVector<quint32>{10U, 8U, 6U}));
+
+    QVERIFY(!collapsed[1].isHeader);
+    QCOMPARE(collapsed[1].groupKey, QStringLiteral("Mail"));
+    QCOMPARE(collapsed[1].item.id, 9U);
+    QCOMPARE(collapsed[1].stackCount, 2);
+    QCOMPARE(collapsed[1].stackLayers(), 1);
+    QCOMPARE(collapsed[1].stackPeekHeight(), 10.0);
+    QCOMPARE(collapsed[1].nids, (QVector<quint32>{9U, 4U}));
+
+    // Empty app names do not collapse together; each gets its own "#<id>" key.
+    QCOMPARE(collapsed[2].groupKey, QStringLiteral("#7"));
+    QCOMPARE(collapsed[2].stackCount, 1);
+    QCOMPARE(collapsed[2].stackLayers(), 0);
+    QCOMPARE(collapsed[3].groupKey, QStringLiteral("#5"));
+    QCOMPARE(collapsed[3].stackCount, 1);
+
+    // Expand Slack only: header + 3 Slack items, followed by collapsed Mail and singletons.
+    const QVector<NotificationDisplayRow> expanded =
+        buildNotificationDisplayRows(history, {QStringLiteral("Slack"), QStringLiteral("#7")});
+    QCOMPARE(expanded.size(), 7);
+
+    QVERIFY(expanded[0].isHeader);
+    QCOMPARE(expanded[0].groupKey, QStringLiteral("Slack"));
+    QCOMPARE(expanded[0].stackCount, 3);
+    QCOMPARE(expanded[0].stackLayers(), 0);
+    QCOMPARE(expanded[0].nids, (QVector<quint32>{10U, 8U, 6U}));
+
+    QVERIFY(!expanded[1].isHeader);
+    QCOMPARE(expanded[1].item.id, 10U);
+    QCOMPARE(expanded[1].stackCount, 1);
+    QCOMPARE(expanded[1].nids, (QVector<quint32>{10U}));
+
+    QCOMPARE(expanded[2].item.id, 8U);
+    QCOMPARE(expanded[3].item.id, 6U);
+
+    // Mail stays collapsed; single-item "#7" never emits a header even if present in expandedApps.
+    QVERIFY(!expanded[4].isHeader);
+    QCOMPARE(expanded[4].groupKey, QStringLiteral("Mail"));
+    QCOMPARE(expanded[4].stackCount, 2);
+    QVERIFY(!expanded[5].isHeader);
+    QCOMPARE(expanded[5].groupKey, QStringLiteral("#7"));
+    QVERIFY(!expanded[6].isHeader);
+    QCOMPARE(expanded[6].groupKey, QStringLiteral("#5"));
+}
+
+void TestNotifDaemon::backdropMaskFeatheringAndSolidEdges() {
+    const BackdropMaskEdges topEnd{.left = true, .bottom = true};
+    const QImage mask = renderNotifBackdropMask(432, 320, topEnd);
+    QVERIFY(!mask.isNull());
+    QCOMPARE(mask.format(), QImage::Format_ARGB32_Premultiplied);
+    QCOMPARE(mask.size(), QSize(108, 80));
+
+    // Feathered borders taper to zero; anchored top/right borders stay solid.
+    QCOMPARE(qAlpha(mask.pixel(0, 20)), 0);
+    QCOMPARE(qAlpha(mask.pixel(60, mask.height() - 1)), 0);
+    QVERIFY(qAlpha(mask.pixel(mask.width() - 1, 0)) >= 245);
+    QVERIFY(qAlpha(mask.pixel(mask.width() - 1, 20)) >= 245);
+    QVERIFY(qAlpha(mask.pixel(60, 0)) >= 245);
+
+    const int leftOuter = qAlpha(mask.pixel(2, 20));
+    const int leftMid = qAlpha(mask.pixel(8, 20));
+    const int interior = qAlpha(mask.pixel(30, 20));
+    QVERIFY(leftOuter < leftMid);
+    QVERIFY(leftMid < interior);
+    QVERIFY(interior >= 245);
+
+    QVERIFY(renderNotifBackdropMask(0, 100, topEnd).isNull());
+    QVERIFY(renderNotifBackdropMask(100, -5, topEnd).isNull());
 }
 
 QTEST_MAIN(TestNotifDaemon)
