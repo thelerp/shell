@@ -99,6 +99,7 @@ public:
     void dismissToast(quint32 id);
     void invokeAction(quint32 id, const QString& actionKey);
     void removeHistory(quint32 id);
+    void removeHistoryIds(const QVector<quint32>& ids);
     void clearHistory();
 
     [[nodiscard]] static QImage decodeImageData(int width,

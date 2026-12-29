@@ -413,6 +413,17 @@ void NotifDaemon::removeHistory(quint32 id) {
     }
 }
 
+void NotifDaemon::removeHistoryIds(const QVector<quint32>& ids) {
+    if (ids.isEmpty() || m_history.isEmpty()) {
+        return;
+    }
+    const qsizetype removed = m_history.removeIf(
+        [&ids](const NotificationItem& item) { return ids.contains(item.id); });
+    if (removed > 0) {
+        emit historyChanged();
+    }
+}
+
 void NotifDaemon::clearHistory() {
     if (m_history.isEmpty()) {
         return;
