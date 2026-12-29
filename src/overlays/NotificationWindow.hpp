@@ -1,29 +1,69 @@
 #pragma once
 
 #include "ShellContext.hpp"
+#include "overlays/NotificationGrouping.hpp"
 #include "ui/ShellGlass.hpp"
 #include "ui/ShellWindow.hpp"
 
+#include <QSet>
 #include <QString>
 #include <QTimer>
 #include <QVector>
 
+#include <memory>
+
 class QQuickItem;
 class QResizeEvent;
 class QScreen;
+class QVariantAnimation;
 class QWheelEvent;
 
 namespace lerp::kit {
 class BackdropBlur;
+class ImageView;
 class Label;
 class SystemGlyph;
 } // namespace lerp::kit
 
 namespace lerp::shell {
 
-// Floating top-right Liquid Glass toast stack driven by NotifDaemon::toastsChanged().
-// Stays hidden (zero idle EGL swapchain) when empty or when NotificationCenterWindow
-// is open, and schedules a GPU memory trim on hide.
+// Click-through Layer::Top backdrop behind NotificationCenterWindow driven by
+// hyprlerp's `lerp-notif-bg` blur_mask layer rule.
+class NotifBackdropWindow final : public ShellLayerWindow {
+    Q_OBJECT
+
+public:
+    explicit NotifBackdropWindow(const ShellContext& ctx, QWindow* parent = nullptr);
+    ~NotifBackdropWindow() override;
+
+    void openOn(QScreen* screen, qreal targetNotifH);
+    void setTargetHeight(qreal targetNotifH, bool reduceMotion);
+    void setProgress(qreal t);
+    void closeAndTrim();
+
+protected:
+    void resizeEvent(QResizeEvent* ev) override;
+
+private:
+    void applyLayerConfig(QScreen* screen);
+    void syncMaskGeometry();
+
+    const ShellContext& m_ctx;
+    lerp::kit::ImageView* m_maskView = nullptr;
+    QVariantAnimation* m_heightAnim = nullptr;
+    QScreen* m_screen = nullptr;
+
+    qreal m_targetNotifH = 64.0;
+    qreal m_displayedNotifH = 64.0;
+    qreal m_progress = 0.0;
+    int m_lastMaskW = 0;
+    int m_lastMaskH = 0;
+    BackdropMaskEdges m_lastEdges;
+    bool m_hasMask = false;
+};
+
+// Floating Liquid Glass toast stack driven by NotifDaemon::toastsChanged().
+// Stays hidden (zero idle EGL swapchain) when empty or while NotificationCenterWindow is open.
 class NotificationToastWindow final : public ShellLayerWindow {
     Q_OBJECT
 
@@ -41,7 +81,7 @@ private:
     void syncDaemonNotificationPolicy();
     void clearCards();
     void hideToastsAndTrim();
-    void applyLayerConfig(QScreen* screen, int totalHeight);
+    void applyLayerConfig(QScreen* screen, int totalWidth, int totalHeight);
     void syncScreenAndTheme();
 
     const ShellContext& m_ctx;
@@ -50,9 +90,8 @@ private:
     bool m_suppressed = false;
 };
 
-// Frameless transparent top-right Notification Centre overlay with individual
-// floating Liquid Glass cards, floating top-right close circle, and centered
-// bottom Clear All circle.
+// Frameless Notification Centre overlay with per-app collapsible stacks,
+// expanded group headers, and a feathered NotifBackdropWindow behind it.
 class NotificationCenterWindow final : public OverlayWindowBase {
     Q_OBJECT
 
@@ -71,16 +110,26 @@ protected:
     void wheelEvent(QWheelEvent* ev) override;
 
 private:
-    struct CardEntry {
+    struct RowEntry {
         QQuickItem* root = nullptr;
         lerp::kit::BackdropBlur* backdrop = nullptr;
+        QVector<std::shared_ptr<GlassSurface>> headerPills;
         qreal y = 0.0;
         qreal height = 0.0;
+        bool isHeader = false;
     };
 
+    static void deactivateRow(const RowEntry& entry);
     void buildUi();
-    void clearHistoryCards();
+    void clearHistoryRows();
     void rebuild();
+    RowEntry buildGroupHeaderRow(const NotificationDisplayRow& row,
+                                 qreal yPos,
+                                 const OverlayPalette& pal,
+                                 bool glassOn,
+                                 bool reduceTrans);
+    void setGroupExpanded(const QString& groupKey, bool expanded);
+    [[nodiscard]] bool isBackdropBlurAllowed() const;
     void syncChromeGeometry();
     void syncScrollState();
     void updateInputRegion();
@@ -90,35 +139,36 @@ private:
     void finishClose();
 
     QTimer m_ageTimer;
+    std::unique_ptr<NotifBackdropWindow> m_backdrop;
+    QSet<QString> m_expandedApps;
 
     QQuickItem* m_stage = nullptr;
     QQuickItem* m_header = nullptr;
     lerp::kit::Label* m_titleLabel = nullptr;
-    lerp::kit::InteractiveArea* m_closeBtn = nullptr;
-    GlassSurface m_closeGlass;
-    lerp::kit::SystemGlyph* m_closeGlyph = nullptr;
+    GlassSurface m_clearTopGlass;
+    lerp::kit::SystemGlyph* m_clearTopGlyph = nullptr;
 
-    QQuickItem* m_emptyPill = nullptr;
+    QQuickItem* m_emptyBox = nullptr;
     GlassSurface m_emptyGlass;
     lerp::kit::Label* m_emptyLabel = nullptr;
 
     QQuickItem* m_cardsViewport = nullptr;
     QQuickItem* m_cardsStack = nullptr;
-    QVector<CardEntry> m_cardEntries;
+    QVector<RowEntry> m_rowEntries;
 
-    lerp::kit::InteractiveArea* m_clearBtn = nullptr;
-    GlassSurface m_clearGlass;
-    lerp::kit::SystemGlyph* m_clearGlyph = nullptr;
+    lerp::kit::InteractiveArea* m_clearBotBtn = nullptr;
+    GlassSurface m_clearBotGlass;
+    lerp::kit::SystemGlyph* m_clearBotGlyph = nullptr;
 
     qreal m_viewportHeight = 0.0;
     qreal m_stackHeight = 0.0;
     qreal m_scrollY = 0.0;
     qreal m_maxScroll = 0.0;
     qreal m_clearY = 0.0;
-    int m_windowHeight = 110;
+    int m_windowHeight = 64;
     bool m_hasHistory = false;
-    bool m_closeHovered = false;
-    bool m_clearHovered = false;
+    bool m_clearTopHovered = false;
+    bool m_clearBotHovered = false;
 };
 
 } // namespace lerp::shell
