@@ -213,6 +213,8 @@ add_library(lerp_shell_platform STATIC
     src/surfaces/DesktopStateStore.cpp
     src/overlays/ControlCenterLayout.hpp
     src/overlays/ControlCenterLayout.cpp
+    src/overlays/NotificationGrouping.hpp
+    src/overlays/NotificationGrouping.cpp
     src/overlays/SpotlightSearch.hpp
     src/overlays/SpotlightSearch.cpp
     src/plugins/PluginTypes.hpp
