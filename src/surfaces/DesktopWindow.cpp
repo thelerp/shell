@@ -25,6 +25,7 @@
 #include <QClipboard>
 #include <QDir>
 #include <QEvent>
+#include <QExposeEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
@@ -44,6 +45,7 @@
 #include <QResizeEvent>
 #include <QScreen>
 #include <QStandardPaths>
+#include <QSurfaceFormat>
 #include <QUrl>
 
 #include <algorithm>
@@ -150,6 +152,90 @@ struct DesktopWindow::PluginDesktopWidget {
             frame = nullptr;
         }
     }
+};
+
+class DesktopWindow::EmptyDesktopCatcher final : public QWindow {
+public:
+    explicit EmptyDesktopCatcher(DesktopWindow* owner)
+        : m_owner(owner) {
+        setSurfaceType(QSurface::RasterSurface);
+        QSurfaceFormat fmt = format();
+        fmt.setAlphaBufferSize(8);
+        setFormat(fmt);
+        setFlags(Qt::FramelessWindowHint);
+    }
+
+    void openOn(QScreen* screen, const QString& screenName) {
+        if (screen) {
+            setScreen(screen);
+            const QSize sz = screen->size();
+            if (sz.isValid() && !sz.isEmpty()) resize(sz);
+        }
+        lerp::kit::LayerSurfaceConfig cfg;
+        cfg.layer = lerp::kit::LayerSurfaceConfig::Layer::Bottom;
+        cfg.layerNamespace = QStringLiteral("lerp-desktop");
+        cfg.screenName = screenName;
+        cfg.anchorTop = true;
+        cfg.anchorBottom = true;
+        cfg.anchorLeft = true;
+        cfg.anchorRight = true;
+        cfg.exclusiveZone = -1;
+        cfg.keyboard = lerp::kit::LayerSurfaceConfig::KeyboardMode::OnDemand;
+        (void)lerp::kit::configureLayerSurface(this, cfg);
+        show();
+    }
+
+    void closeAndTrim() {
+        if (isVisible()) hide();
+        if (handle()) {
+            QPointer<EmptyDesktopCatcher> self(this);
+            QTimer::singleShot(0, this, [self]() {
+                if (self && !self->isVisible() && self->handle()) {
+                    self->destroy();
+                }
+            });
+        }
+    }
+
+protected:
+    void exposeEvent(QExposeEvent* ev) override {
+        QWindow::exposeEvent(ev);
+        if (isExposed()) (void)lerp::kit::commitTransparentShmSurface(this);
+    }
+
+    void resizeEvent(QResizeEvent* ev) override {
+        QWindow::resizeEvent(ev);
+        if (isExposed()) (void)lerp::kit::commitTransparentShmSurface(this);
+    }
+
+    void mousePressEvent(QMouseEvent* ev) override {
+        DesktopWindow* owner = m_owner.data();
+        if (!ev || !owner) return;
+        if (ev->button() == Qt::RightButton) {
+            owner->openContextMenu(ev->position(), -1);
+            ev->accept();
+            return;
+        }
+        if (ev->button() == Qt::LeftButton) {
+            if (owner->m_contextMenu && owner->m_contextMenu->isOpen()) {
+                owner->m_contextMenu->closeOverlay();
+            }
+            ev->accept();
+            return;
+        }
+        QWindow::mousePressEvent(ev);
+    }
+
+    void keyPressEvent(QKeyEvent* ev) override {
+        if (DesktopWindow* owner = m_owner.data(); owner && ev) {
+            owner->keyPressEvent(ev);
+            return;
+        }
+        QWindow::keyPressEvent(ev);
+    }
+
+private:
+    QPointer<DesktopWindow> m_owner;
 };
 
 DesktopWindow::DesktopWindow(const ShellContext& ctx, DesktopStateStore* state, QScreen* screen, QWindow* parent)
@@ -374,6 +460,7 @@ DesktopWindow::DesktopWindow(const ShellContext& ctx, DesktopStateStore* state, 
 
 DesktopWindow::~DesktopWindow() {
     lerp::kit::ThumbnailPool::instance().cancelFor(this);
+    m_emptyCatcher.reset();
     m_sheets.reset();
     clearPluginWidgets();
     clearTiles();
@@ -498,20 +585,38 @@ void DesktopWindow::updateOcclusion() {
     const bool hasPluginWidgets = !m_pluginWidgets.empty();
     const bool occluded = edge_vis::isScreenOccluded(m_ctx, m_screenName)
                           || (!iconsEnabled && !hasPluginWidgets);
-    const bool wantVisible = !occluded || isInteractiveOpen();
+    const bool hasVisualContent = (iconsEnabled && !m_tiles.empty())
+                                  || hasPluginWidgets
+                                  || isSheetOpen()
+                                  || m_dragActive
+                                  || m_marqueeActive;
+    const bool wantQuickVisible = (!occluded && hasVisualContent)
+                                  || isSheetOpen()
+                                  || m_dragActive
+                                  || m_marqueeActive;
+    const bool wantEmptyCatcher = !occluded && !wantQuickVisible;
 
-    if (isVisible() != wantVisible) {
-        if (wantVisible) {
-            setVisible(true);
-            syncPluginWidgetsTheme();
-        } else {
-            for (auto& pw : m_pluginWidgets) {
-                if (pw) pw->hideGlass();
-            }
-            hideAndTrim();
+    if (wantEmptyCatcher) {
+        if (!m_emptyCatcher) {
+            m_emptyCatcher = std::make_unique<EmptyDesktopCatcher>(this);
         }
-    } else if (wantVisible) {
+        if (!m_emptyCatcher->isVisible()) {
+            m_emptyCatcher->openOn(m_targetScreen.data(), m_screenName);
+        }
+    } else if (m_emptyCatcher) {
+        m_emptyCatcher->closeAndTrim();
+    }
+
+    if (wantQuickVisible) {
+        if (!isVisible()) {
+            setVisible(true);
+        }
         syncPluginWidgetsTheme();
+    } else if (isVisible() || handle()) {
+        for (auto& pw : m_pluginWidgets) {
+            if (pw) pw->hideGlass();
+        }
+        hideAndTrim();
     }
 }
 
@@ -702,6 +807,7 @@ void DesktopWindow::refreshDesktop() {
     if (m_desktopDir.isEmpty() || !QFileInfo::exists(m_desktopDir)) {
         m_selectedPaths.clear();
         m_focusIndex = -1;
+        updateOcclusion();
         return;
     }
 
@@ -876,6 +982,7 @@ void DesktopWindow::refreshDesktop() {
 
     layoutTiles();
     updateAllTileVisuals();
+    updateOcclusion();
 }
 
 QImage DesktopWindow::resolveFolderImage(const QString& colorName, const QString& glyphValue, int physPx) const {

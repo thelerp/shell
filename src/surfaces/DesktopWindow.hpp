@@ -112,6 +112,7 @@ private:
     };
 
     struct PluginDesktopWidget;
+    class EmptyDesktopCatcher;
 
     void resolveDesktopDir();
     void updateDirectoryWatch();
@@ -209,6 +210,7 @@ private:
 
     std::vector<TileVisual> m_tiles;
     std::vector<std::unique_ptr<PluginDesktopWidget>> m_pluginWidgets;
+    std::unique_ptr<EmptyDesktopCatcher> m_emptyCatcher;
     std::unique_ptr<ContextMenuWindow> m_contextMenu;
     std::unique_ptr<desktop::DesktopSheetHost> m_sheets;
 
