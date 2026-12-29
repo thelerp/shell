@@ -378,7 +378,7 @@ void SystemDialogWindow::startRegionPick() {
     m_open = false;
     m_transition->stop();
     closeDismissLayer();
-    if (isVisible()) hide();
+    if (isVisible()) hideAndTrim();
 
     m_slurpProc->run(
         slurpExe,

@@ -1003,7 +1003,7 @@ void WallpaperWindow::pickFolder() {
     lerp::kit::ThumbnailPool::instance().cancelFor(this);
     m_glass.deactivate();
     closeDismissLayer();
-    if (isVisible()) hide();
+    if (isVisible()) hideAndTrim();
 
     static const QString kScript = QStringLiteral(
         "d=\"$1\"; [ -d \"$d\" ] || d=\"$HOME\"\n"
