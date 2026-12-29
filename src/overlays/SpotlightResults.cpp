@@ -8,6 +8,7 @@
 #include <lerp/core/ClipboardBridge.h>
 #include <lerp/core/EmojiData.h>
 #include <lerp/core/TypedSettings.h>
+#include <lerp/kit/Components.hpp>
 #include <lerp/kit/Declarative.hpp>
 #include <lerp/kit/Glyphs.hpp>
 #include <lerp/kit/LerpKit.hpp>
@@ -19,6 +20,7 @@
 #include <QFont>
 #include <QGuiApplication>
 #include <QPainter>
+#include <QPointer>
 #include <QQuickPaintedItem>
 #include <QSet>
 #include <QStandardPaths>
@@ -529,7 +531,6 @@ void SpotlightWindow::populateClipboardResults(const QString& query) {
 
     if (m_ctx.settings && !m_ctx.settings->spotlight().clipHistory.get()) return;
     if (!m_ctx.clipboard) return;
-    if (!m_ctx.clipboard->active()) m_ctx.clipboard->start();
 
     const QVariantList entries = m_ctx.clipboard->entries();
     std::vector<ResultItem> matches;
@@ -543,6 +544,7 @@ void SpotlightWindow::populateClipboardResults(const QString& query) {
         const QString text = map.value(QStringLiteral("text")).toString();
         const QString dims = map.value(QStringLiteral("dims")).toString();
         const QString mime = map.value(QStringLiteral("mime")).toString();
+        const QString path = map.value(QStringLiteral("path")).toString();
 
         QString title = preview;
         if (title.isEmpty() && !text.isEmpty()) title = ClipboardBridge::makeTextPreview(text);
@@ -567,6 +569,7 @@ void SpotlightWindow::populateClipboardResults(const QString& query) {
         item.trailing = QStringLiteral("Copy ↵");
         if (kind == QLatin1String("image")) {
             item.glyphKind = QStringLiteral("photo");
+            item.imagePath = path;
         } else if (kind == QLatin1String("url")) {
             item.glyphKind = QStringLiteral("link");
         } else {
@@ -711,6 +714,11 @@ SpotlightWindow::ResultRowUi& SpotlightWindow::ensureRowPool(size_t index) {
 void SpotlightWindow::rebuildResultRows() {
     using namespace spotlight_detail;
 
+    ++m_clipThumbGen;
+    lerp::kit::ThumbnailPool::instance().cancelFor(this);
+    const quint64 thumbGen = m_clipThumbGen;
+    const int thumbDim = clipThumbnailDim();
+
     for (size_t i = 0; i < m_results.size(); ++i) {
         const ResultItem& item = m_results[i];
         ResultRowUi& ui = ensureRowPool(i);
@@ -723,11 +731,50 @@ void SpotlightWindow::rebuildResultRows() {
 
         const bool isApp = (item.kind == ResultKind::App && item.appIndex >= 0
                             && item.appIndex < m_apps.size());
-        QImage iconImg;
-        if (isApp) iconImg = cachedAppIcon(m_apps[item.appIndex], kIconBoxSize);
+        const bool isClipImage = (item.kind == ResultKind::Clipboard && !item.imagePath.isEmpty());
 
-        if (isApp && !iconImg.isNull()) {
-            ui.appIcon->setImage(iconImg);
+        QImage iconImg;
+        bool cropImage = false;
+        if (isApp) {
+            iconImg = cachedAppIcon(m_apps[item.appIndex], kIconBoxSize);
+        } else if (isClipImage) {
+            cropImage = true;
+            QImage cached;
+            if (lerp::kit::ThumbnailPool::instance().tryGet(item.imagePath, thumbDim, cached) && !cached.isNull()) {
+                iconImg = cached;
+            } else {
+                QPointer<SpotlightWindow> self(this);
+                const QString path = item.imagePath;
+                const bool priority = (static_cast<int>(i) < kMaxVisibleRows);
+                lerp::kit::ThumbnailPool::instance().request(
+                    this, path, thumbDim, priority,
+                    [self, rowIdx = i, path, thumbGen](const QImage& img) {
+                        auto* s = self.data();
+                        if (!s || !s->m_open || s->m_clipThumbGen != thumbGen) return;
+                        if (rowIdx >= s->m_results.size() || rowIdx >= s->m_rowPool.size()) return;
+                        if (s->m_results[rowIdx].imagePath != path) return;
+                        if (img.isNull()) return;
+
+                        ResultRowUi& rowUi = s->m_rowPool[rowIdx];
+                        rowUi.appIcon->setFillMode(lerp::kit::ImageItem::FillMode::PreserveAspectCrop);
+                        rowUi.appIcon->setCornerRadius(lerp::kit::Tokens::Radius::Md);
+                        rowUi.appIcon->setImage(img, true);
+                        setVisibleInLayout(rowUi.appIcon, true);
+                        setVisibleInLayout(rowUi.badgeBox, false);
+                        rowUi.bg->markLayoutDirty();
+                        rowUi.root->markLayoutDirty();
+                    });
+            }
+        }
+
+        if (!iconImg.isNull()) {
+            ui.appIcon->setFillMode(cropImage
+                ? lerp::kit::ImageItem::FillMode::PreserveAspectCrop
+                : lerp::kit::ImageItem::FillMode::PreserveAspectFit);
+            ui.appIcon->setCornerRadius(cropImage
+                ? lerp::kit::Tokens::Radius::Md
+                : lerp::kit::Tokens::Radius::Sm);
+            ui.appIcon->setImage(iconImg, cropImage);
             setVisibleInLayout(ui.appIcon, true);
             setVisibleInLayout(ui.badgeBox, false);
         } else {
@@ -817,6 +864,11 @@ void SpotlightWindow::updateSelectionVisuals() {
         ui.glyphText->setCustomColor(sel ? selFg : m_pal.fg);
         if (ui.emojiGlyph) ui.emojiGlyph->setColor(sel ? selFg : m_pal.fg);
     }
+}
+
+int SpotlightWindow::clipThumbnailDim() const noexcept {
+    const qreal dpr = std::max<qreal>(1.0, displayDpr());
+    return std::clamp(static_cast<int>(std::lround(spotlight_detail::kIconBoxSize * 2.0 * dpr)), 64, 160);
 }
 
 void SpotlightWindow::ensureSelectedVisible() {

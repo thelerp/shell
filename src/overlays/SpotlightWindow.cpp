@@ -9,6 +9,7 @@
 
 #include <lerp/core/ClipboardBridge.h>
 #include <lerp/core/TypedSettings.h>
+#include <lerp/kit/Components.hpp>
 #include <lerp/kit/Glass.hpp>
 #include <lerp/kit/Glyphs.hpp>
 #include <lerp/kit/LerpKit.hpp>
@@ -152,7 +153,7 @@ SpotlightWindow::SpotlightWindow(const ShellContext& ctx, QWindow* parent)
     if (m_ctx.clipboard) {
         connect(m_ctx.clipboard, &ClipboardBridge::entriesChanged, this, [this]() {
             if (m_open && (m_mode == Mode::Clipboard || m_mode == Mode::All)) refreshView();
-        });
+        }, Qt::QueuedConnection);
     }
     if (m_ctx.apps) {
         connect(m_ctx.apps, &AppCatalog::appsChanged, this, [this]() {
@@ -217,6 +218,7 @@ SpotlightWindow::SpotlightWindow(const ShellContext& ctx, QWindow* parent)
 }
 
 SpotlightWindow::~SpotlightWindow() {
+    lerp::kit::ThumbnailPool::instance().cancelFor(this);
     if (m_transition) m_transition->stop();
     if (m_splitAnim) m_splitAnim->stop();
     if (m_panelSizeAnim) m_panelSizeAnim->stop();
@@ -543,6 +545,8 @@ void SpotlightWindow::finishClose() {
     if (isVisible()) {
         hideAndTrim();
     }
+    ++m_clipThumbGen;
+    lerp::kit::ThumbnailPool::instance().cancelFor(this);
     m_iconCache.clear();
     clearInputMaskRegion();
     m_lastInputRegion = QRegion();

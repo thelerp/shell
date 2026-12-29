@@ -268,10 +268,16 @@ bool ShellApp::start() {
         }
     });
     m_settings->spotlight().clipHistory.observe(this, [this](bool enabled) {
-        if (!enabled && m_clipboard && m_clipboard->active()) {
+        if (!m_clipboard) return;
+        if (enabled) {
+            m_clipboard->start();
+        } else {
             m_clipboard->stop();
         }
     });
+    if (m_clipboard && m_settings->spotlight().clipHistory.get()) {
+        m_clipboard->start();
+    }
 
     pwr.idleBlankMinutes.observe(this, [this]() { syncIdlePolicy(); });
     pwr.idleLockMinutes.observe(this, [this]() { syncIdlePolicy(); });

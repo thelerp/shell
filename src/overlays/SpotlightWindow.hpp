@@ -87,6 +87,7 @@ private:
         QString trailing;
         QString glyphKind;
         QString payload;
+        QString imagePath;
         QString pluginId;
         QString pluginItemId;
         int appIndex = -1;
@@ -220,6 +221,7 @@ private:
     void updateAppTileVisuals();
     void updateAppListVisuals();
     void updateSelectionVisuals();
+    [[nodiscard]] int clipThumbnailDim() const noexcept;
     void syncLayout(bool snapPanel = true);
     void scrollCategoryStrip(int wheelDeltaY);
     void ensureSelectedVisible();
@@ -298,6 +300,7 @@ private:
     lerp::kit::FlexItem* m_resultsDivider = nullptr;
     lerp::kit::ScrollView* m_resultsScroll = nullptr;
     lerp::kit::Label* m_resultsEmptyLabel = nullptr;
+    quint64 m_clipThumbGen = 0;
 
     // Apps Grid card (792x560)
     lerp::kit::FlexItem* m_appsCard = nullptr;
