@@ -253,12 +253,19 @@ BarPopoverWindow::BarPopoverWindow(const ShellContext& ctx, QWindow* parent)
     }
 
     if (m_ctx.network) {
-        connect(m_ctx.network, &NetworkBridge::operationFinished, this, [this](const QString& op, bool, const QString&) {
-            if (op == QLatin1String("connectWifi")) {
-                m_connectingSsid.clear();
-                if (isOpen() && m_kind == PopoverKind::Wifi && m_ctx.systemState) {
-                    m_ctx.systemState->refreshNetwork(true);
-                }
+        connect(m_ctx.network, &NetworkBridge::operationFinished, this,
+                [this](const QString& op, bool ok, const QString& error) {
+            if (op != QLatin1String("connectWifi")) return;
+            const QString targetSsid = std::exchange(m_connectingSsid, {});
+            if (!ok && !targetSsid.isEmpty() && m_ctx.promptWifiPassword
+                && error.contains(QLatin1String("password is required"), Qt::CaseInsensitive)) {
+                QScreen* targetScreen = m_screen;
+                closeOverlay();
+                m_ctx.promptWifiPassword(targetScreen, targetSsid);
+                return;
+            }
+            if (isOpen() && m_kind == PopoverKind::Wifi && m_ctx.systemState) {
+                m_ctx.systemState->refreshNetwork(true);
             }
         });
     }

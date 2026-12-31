@@ -80,6 +80,7 @@ struct ShellContext {
     std::function<bool()> gamingActive;
     std::function<void(bool)> setGaming;
     std::function<void(const QString& action)> triggerAction;
+    std::function<void(QScreen* screen, const QString& ssid)> promptWifiPassword;
     std::function<int(const QScreen* screen, int edge)> reservedEdgePx;
     std::function<int(const QScreen* screen, int edge)> visibleEdgePx;
 };

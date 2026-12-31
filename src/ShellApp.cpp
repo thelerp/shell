@@ -51,7 +51,9 @@
 #include "platform/IdleController.hpp"
 #include "platform/IpcServer.hpp"
 #include "platform/MprisClient.hpp"
+#include "platform/NetworkSecretAgent.hpp"
 #include "platform/NotifDaemon.hpp"
+#include "platform/PolkitAgent.hpp"
 #include "platform/PortalBridge.hpp"
 #include "platform/PrivacyMonitor.hpp"
 #include "platform/SessionLockMonitor.hpp"
@@ -107,6 +109,8 @@ ShellApp::ShellApp(QElapsedTimer startTimer, QObject* parent)
     , m_shortcuts(std::make_unique<GlobalShortcuts>(this))
     , m_toplevels(std::make_unique<ForeignToplevelClient>(this))
     , m_portal(std::make_unique<PortalBridge>(this))
+    , m_polkit(std::make_unique<PolkitAgent>(this))
+    , m_nmSecretAgent(std::make_unique<NetworkSecretAgent>(this))
     , m_privacy(std::make_unique<PrivacyMonitor>(this))
     , m_actions(std::make_unique<SystemActions>(this))
     , m_apps(std::make_unique<AppCatalog>(this))
@@ -158,6 +162,9 @@ ShellApp::ShellApp(QElapsedTimer startTimer, QObject* parent)
     m_ctx.gamingActive = [this]() { return m_gaming; };
     m_ctx.setGaming = [this](bool active) { setGaming(active); };
     m_ctx.triggerAction = [this](const QString& action) { handleAction(action); };
+    m_ctx.promptWifiPassword = [this](QScreen* scr, const QString& ssid) {
+        promptWifiPassword(scr, ssid);
+    };
     m_ctx.reservedEdgePx = [this](const QScreen* scr, int edge) {
         return m_panelManager ? m_panelManager->reservedEdgePx(scr, static_cast<PanelEdge>(edge)) : 0;
     };
@@ -184,6 +191,8 @@ ShellApp::~ShellApp() {
     }
     if (m_desktopPolicy) m_desktopPolicy->stop();
     if (m_wellbeing) m_wellbeing->stop();
+    if (m_polkit) m_polkit->stop();
+    if (m_nmSecretAgent) m_nmSecretAgent->stop();
     if (m_notif) m_notif->setScreenLockProbe({});
     if (m_sessionLock) m_sessionLock->stop();
     if (m_sinkProc) m_sinkProc->cancel();
@@ -307,6 +316,99 @@ bool ShellApp::start() {
         qWarning() << "[lerp-shell] MPRIS watcher could not start on session D-Bus";
     if (!m_notif->start())
         qWarning() << "[lerp-shell] org.freedesktop.Notifications could not register on session D-Bus";
+
+    if (m_polkit) {
+        connect(m_polkit.get(), &PolkitAgent::promptRequested, this,
+                [this](const QString& title, const QString& message, const QString& identityLabel,
+                       const QString& promptText, bool echoOn) {
+                    if (m_polkitDialogActive && m_dialogs && m_dialogs->isOpen()
+                        && m_dialogs->currentKind() == DialogKind::SecretPrompt) {
+                        m_dialogs->setSecretPromptBusy(false);
+                        return;
+                    }
+                    closeAllOverlays(m_dialogs.get());
+                    m_polkitDialogActive = true;
+                    SecretPromptSpec spec;
+                    spec.icon = lerp::kit::IconId::ShieldLock;
+                    spec.title = title;
+                    spec.subtitle = identityLabel.isEmpty()
+                        ? message
+                        : QStringLiteral("%1\nUser: %2").arg(message, identityLabel);
+                    spec.placeholder = promptText.isEmpty() ? QStringLiteral("Enter password...") : promptText;
+                    spec.actionLabel = QStringLiteral("Authenticate");
+                    spec.busyLabel = QStringLiteral("Authenticating\u2026");
+                    spec.passwordMode = !echoOn;
+                    spec.onSubmit = [this](QString response) {
+                        if (m_polkit) m_polkit->submitResponse(std::move(response));
+                    };
+                    spec.onCancel = [this]() {
+                        m_polkitDialogActive = false;
+                        if (m_polkit) m_polkit->cancelActive();
+                    };
+                    ensureDialogs()->openSecretPrompt(activeScreen(), spec);
+                });
+        connect(m_polkit.get(), &PolkitAgent::promptError, this, [this](const QString& error) {
+            if (m_polkitDialogActive && m_dialogs) {
+                m_dialogs->showSecretPromptError(error);
+            }
+        });
+        connect(m_polkit.get(), &PolkitAgent::promptFinished, this, [this]() {
+            if (!m_polkitDialogActive) return;
+            m_polkitDialogActive = false;
+            if (m_dialogs) m_dialogs->closeSecretPrompt();
+        });
+        (void)m_polkit->start();
+    }
+
+    if (m_nmSecretAgent) {
+        connect(m_nmSecretAgent.get(), &NetworkSecretAgent::secretRequested, this,
+                [this](quint64 requestId, const QString& title,
+                       const QString& subtitle, const QString& placeholder) {
+                    closeAllOverlays(m_dialogs.get());
+                    m_activeNmSecretId = requestId;
+                    SecretPromptSpec spec;
+                    spec.icon = lerp::kit::IconId::Wifi;
+                    spec.title = title;
+                    spec.subtitle = subtitle;
+                    spec.placeholder = placeholder;
+                    spec.actionLabel = QStringLiteral("Connect");
+                    spec.busyLabel = QStringLiteral("Connecting\u2026");
+                    spec.passwordMode = true;
+                    spec.onSubmit = [this, requestId](QString secret) {
+                        if (m_activeNmSecretId == requestId) m_activeNmSecretId = 0;
+                        if (m_dialogs) m_dialogs->closeSecretPrompt();
+                        if (m_nmSecretAgent) m_nmSecretAgent->submitSecret(requestId, std::move(secret));
+                    };
+                    spec.onCancel = [this, requestId]() {
+                        if (m_activeNmSecretId == requestId) m_activeNmSecretId = 0;
+                        if (m_nmSecretAgent) m_nmSecretAgent->cancelSecret(requestId);
+                    };
+                    ensureDialogs()->openSecretPrompt(activeScreen(), spec);
+                });
+        connect(m_nmSecretAgent.get(), &NetworkSecretAgent::secretCancelled, this,
+                [this](quint64 requestId) {
+                    if (m_activeNmSecretId != requestId) return;
+                    m_activeNmSecretId = 0;
+                    if (m_dialogs) m_dialogs->closeSecretPrompt();
+                });
+        (void)m_nmSecretAgent->start();
+    }
+
+    if (m_network) {
+        connect(m_network.get(), &NetworkBridge::operationFinished, this,
+                [this](const QString& op, bool ok, const QString& error) {
+                    if (op != QLatin1String("connectWifi") || m_wifiPromptSsid.isEmpty()) return;
+                    if (ok) {
+                        m_wifiPromptSsid.clear();
+                        if (m_dialogs) m_dialogs->closeSecretPrompt();
+                        if (m_systemState) m_systemState->refreshNetwork(true);
+                    } else if (m_dialogs && m_dialogs->isOpen()
+                               && m_dialogs->currentKind() == DialogKind::SecretPrompt) {
+                        m_dialogs->showSecretPromptError(
+                            error.isEmpty() ? QStringLiteral("Could not connect to Wi-Fi network.") : error);
+                    }
+                });
+    }
 
     if (m_sessionLock) {
         connect(m_hypr.get(), &HyprClient::sessionLockChanged,
@@ -1197,6 +1299,34 @@ void ShellApp::handlePanelAction(const QString& action,
         return;
     }
     handleAction(action, screen);
+}
+
+void ShellApp::promptWifiPassword(QScreen* preferredScreen, const QString& ssid) {
+    if (ssid.isEmpty() || !m_network) return;
+    closeAllOverlays(m_dialogs.get());
+    m_wifiPromptSsid = ssid;
+
+    SecretPromptSpec spec;
+    spec.icon = lerp::kit::IconId::Wifi;
+    spec.title = QStringLiteral("Join Wi-Fi Network");
+    spec.subtitle = ssid;
+    spec.placeholder = QStringLiteral("Enter Wi-Fi password...");
+    spec.actionLabel = QStringLiteral("Connect");
+    spec.busyLabel = QStringLiteral("Connecting\u2026");
+    spec.passwordMode = true;
+    spec.onSubmit = [this, ssid](QString password) {
+        if (!m_network) {
+            sys::scrubSecret(password);
+            if (m_dialogs) m_dialogs->showSecretPromptError(QStringLiteral("Network service unavailable."));
+            return;
+        }
+        m_network->connectWifi(ssid, password);
+        sys::scrubSecret(password);
+    };
+    spec.onCancel = [this, ssid]() {
+        if (m_wifiPromptSsid == ssid) m_wifiPromptSsid.clear();
+    };
+    ensureDialogs()->openSecretPrompt(activeScreen(preferredScreen), spec);
 }
 
 void ShellApp::notifySystemdReady() {

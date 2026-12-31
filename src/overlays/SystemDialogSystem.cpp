@@ -324,33 +324,37 @@ void SystemDialogWindow::forceQuitSelected() {
     }
 }
 
-void SystemDialogWindow::openVolumeUnlock(QScreen* screen, const QString& objectPath, const QString& label) {
-    m_unlockObjectPath = objectPath;
-    m_unlockBusy = false;
-    prepareOpen(screen, DialogKind::VolumeUnlock, kVolumeUnlockW, kVolumeUnlockH);
+void SystemDialogWindow::openSecretDialogBody(QScreen* screen,
+                                              DialogKind kind,
+                                              const SecretPromptSpec& spec) {
+    m_secretBusy = false;
+    m_secretActionLabel = spec.actionLabel.isEmpty() ? QStringLiteral("Authenticate") : spec.actionLabel;
+    m_secretBusyLabel = spec.busyLabel.isEmpty() ? QStringLiteral("Authenticating\u2026") : spec.busyLabel;
+    const int extraLines = std::min(3, static_cast<int>(spec.subtitle.count(u'\n')) + (spec.subtitle.size() > 54 ? 1 : 0));
+    prepareOpen(screen, kind, std::max(kVolumeUnlockW, 420), kVolumeUnlockH + extraLines * 18);
+    m_onSecretSubmit = spec.onSubmit;
+    m_onCancel = spec.onCancel;
 
     const ModalPalette pal = resolveModalPalette(m_ctx);
 
     auto* body = new FlexItem(FlexDirection::Column);
     body->setPadding(Tokens::Space::Xl, Tokens::Space::Xl);
     body->setSpacing(14.0);
-    body->addChild(makeBadgeHeader(IconId::ShieldLock, pal.accent,
-                                   QStringLiteral("Unlock Encrypted Volume"),
-                                   !label.isEmpty() ? label : objectPath,
-                                   pal),
-                   0.0);
+    body->addChild(makeBadgeHeader(spec.icon, pal.accent, spec.title, spec.subtitle, pal), 0.0);
 
     auto* passField = new TextField();
-    passField->setPasswordMode(true);
+    passField->setPasswordMode(spec.passwordMode);
     passField->setLeadingIcon(IconId::Key);
-    passField->setPlaceholder(QStringLiteral("Enter passphrase..."));
+    passField->setPlaceholder(spec.placeholder.isEmpty() ? QStringLiteral("Enter password...") : spec.placeholder);
     passField->setControlHeight(kButtonH);
     passField->setRadius(Tokens::Radius::Lg);
-    passField->setOnAccepted([this]() { submitVolumeUnlock(); });
+    passField->setOnAccepted([this]() { submitSecretPrompt(); });
     m_inputField = passField;
     body->addChild(passField, 0.0);
 
-    auto* errLbl = makeCustomLabel(QString(), Tokens::Type::Label, QFont::Normal, pal.danger);
+    auto* errLbl = makeCustomLabel(QString(), Tokens::Type::Label, QFont::Normal, pal.danger, TextElide::None);
+    errLbl->setWrap(true);
+    errLbl->setMaxLines(3);
     errLbl->setVisibleInLayout(false);
     m_errorLabel = errLbl;
     body->addChild(errLbl, 0.0);
@@ -359,55 +363,97 @@ void SystemDialogWindow::openVolumeUnlock(QScreen* screen, const QString& object
     m_root->addChild(body, 1.0);
     m_root->addChild(makeModalHairline(pal.sep), 0.0);
     m_root->addChild(
-        buildFooter(nullptr, QStringLiteral("Cancel"), QStringLiteral("Unlock"), false,
-                    [this]() { submitVolumeUnlock(); }, true),
+        buildFooter(nullptr, QStringLiteral("Cancel"), m_secretActionLabel, false,
+                    [this]() { submitSecretPrompt(); }, true),
         0.0);
 
     finishOpen();
-    QTimer::singleShot(0, this, [this]() {
-        if (m_kind == DialogKind::VolumeUnlock) {
+    QTimer::singleShot(0, this, [this, kind]() {
+        if (m_kind == kind) {
             if (auto* field = m_inputField.data()) field->focusInput();
         }
     });
 }
 
-void SystemDialogWindow::submitVolumeUnlock() {
-    auto* field = m_inputField.data();
-    if (m_unlockBusy || !field) return;
+void SystemDialogWindow::openSecretPrompt(QScreen* screen, const SecretPromptSpec& spec) {
+    openSecretDialogBody(screen, DialogKind::SecretPrompt, spec);
+}
 
-    // Never log or persist passphrase: read, immediately clear TextField, pass directly, then wipe.
-    QString passphrase = field->text();
+void SystemDialogWindow::setSecretPromptBusy(bool busy, const QString& busyLabel) {
+    if (m_kind != DialogKind::SecretPrompt && m_kind != DialogKind::VolumeUnlock) return;
+    m_secretBusy = busy;
+    if (auto* primary = m_primaryBtn.data()) {
+        primary->setText(busy ? (!busyLabel.isEmpty() ? busyLabel : m_secretBusyLabel) : m_secretActionLabel);
+        primary->setEnabled(!busy);
+    }
+    if (auto* secondary = m_secondaryBtn.data()) secondary->setEnabled(!busy);
+}
+
+void SystemDialogWindow::showSecretPromptError(const QString& error) {
+    if (m_kind != DialogKind::SecretPrompt && m_kind != DialogKind::VolumeUnlock) return;
+    setSecretPromptBusy(false);
+    if (auto* err = m_errorLabel.data()) {
+        err->setText(!error.isEmpty() ? error : QStringLiteral("Authentication failed."));
+        err->setVisibleInLayout(true);
+    }
+    if (auto* field = m_inputField.data()) {
+        field->clear();
+        field->focusInput();
+    }
+}
+
+void SystemDialogWindow::closeSecretPrompt() {
+    if (m_kind != DialogKind::SecretPrompt) return;
+    m_onCancel = {};
+    m_onSecretSubmit = {};
+    closeOverlay();
+}
+
+void SystemDialogWindow::submitSecretPrompt() {
+    auto* field = m_inputField.data();
+    if (m_secretBusy || !field) return;
+
+    // Never log or persist secrets: read, clear the field, forward, then wipe.
+    QString secret = field->text();
     field->clear();
 
-    if (passphrase.isEmpty()) {
+    if (secret.isEmpty()) {
         if (auto* err = m_errorLabel.data()) {
-            err->setText(QStringLiteral("Passphrase is required."));
+            err->setText(QStringLiteral("Password is required."));
             err->setVisibleInLayout(true);
         }
         field->focusInput();
         return;
     }
-    if (!m_ctx.udisks) {
-        passphrase.fill(QChar(u'\0'));
-        passphrase.clear();
-        if (auto* err = m_errorLabel.data()) {
-            err->setText(QStringLiteral("Storage service unavailable."));
-            err->setVisibleInLayout(true);
-        }
-        return;
-    }
 
-    m_unlockBusy = true;
     if (auto* err = m_errorLabel.data()) err->setVisibleInLayout(false);
-    if (auto* primary = m_primaryBtn.data()) {
-        primary->setText(QStringLiteral("Unlocking\u2026"));
-        primary->setEnabled(false);
-    }
-    if (auto* secondary = m_secondaryBtn.data()) secondary->setEnabled(false);
+    setSecretPromptBusy(true);
 
-    m_ctx.udisks->unlock(m_unlockObjectPath, passphrase);
-    passphrase.fill(QChar(u'\0'));
-    passphrase.clear();
+    if (m_onSecretSubmit) {
+        m_onSecretSubmit(std::move(secret));
+    }
+    sys::scrubSecret(secret);
+}
+
+void SystemDialogWindow::openVolumeUnlock(QScreen* screen, const QString& objectPath, const QString& label) {
+    m_unlockObjectPath = objectPath;
+    SecretPromptSpec spec;
+    spec.icon = IconId::ShieldLock;
+    spec.title = QStringLiteral("Unlock Encrypted Volume");
+    spec.subtitle = !label.isEmpty() ? label : objectPath;
+    spec.placeholder = QStringLiteral("Enter passphrase...");
+    spec.actionLabel = QStringLiteral("Unlock");
+    spec.busyLabel = QStringLiteral("Unlocking\u2026");
+    spec.onSubmit = [this](QString passphrase) {
+        if (!m_ctx.udisks) {
+            sys::scrubSecret(passphrase);
+            showSecretPromptError(QStringLiteral("Storage service unavailable."));
+            return;
+        }
+        m_ctx.udisks->unlock(m_unlockObjectPath, passphrase);
+        sys::scrubSecret(passphrase);
+    };
+    openSecretDialogBody(screen, DialogKind::VolumeUnlock, spec);
 }
 
 void SystemDialogWindow::onUnlockFinished(const QString& op, const QString& target,
@@ -415,21 +461,12 @@ void SystemDialogWindow::onUnlockFinished(const QString& op, const QString& targ
     if (m_kind != DialogKind::VolumeUnlock) return;
     if (op != QLatin1String("unlock") || target != m_unlockObjectPath) return;
 
-    m_unlockBusy = false;
     if (ok) {
+        m_secretBusy = false;
         closeOverlay();
         return;
     }
-    if (auto* err = m_errorLabel.data()) {
-        err->setText(!error.isEmpty() ? error : QStringLiteral("Incorrect passphrase."));
-        err->setVisibleInLayout(true);
-    }
-    if (auto* primary = m_primaryBtn.data()) {
-        primary->setText(QStringLiteral("Unlock"));
-        primary->setEnabled(true);
-    }
-    if (auto* secondary = m_secondaryBtn.data()) secondary->setEnabled(true);
-    if (auto* field = m_inputField.data()) field->focusInput();
+    showSecretPromptError(!error.isEmpty() ? error : QStringLiteral("Incorrect passphrase."));
 }
 
 } // namespace lerp::shell

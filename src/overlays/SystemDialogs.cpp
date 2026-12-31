@@ -286,6 +286,7 @@ SystemDialogWindow::~SystemDialogWindow() {
     if (m_inputField) m_inputField->clear();
     m_onScreenShareResult = {};
     m_onAppChooserResult = {};
+    m_onSecretSubmit = {};
     m_onConfirm = {};
     m_onCancel = {};
     closeDismissLayer();
@@ -350,7 +351,7 @@ void SystemDialogWindow::ensureInitialized() {
         connect(m_ctx.udisks, &UDisks2Bridge::unlocked, this,
                 [this](const QString& objectPath, const QString&) {
                     if (m_kind == DialogKind::VolumeUnlock && objectPath == m_unlockObjectPath) {
-                        m_unlockBusy = false;
+                        m_secretBusy = false;
                         closeOverlay();
                     }
                 });
@@ -687,8 +688,12 @@ void SystemDialogWindow::prepareOpen(QScreen* screen, DialogKind kind, int width
     if (auto pendingChooser = std::exchange(m_onAppChooserResult, {}); pendingChooser) {
         pendingChooser(false, QString(), false);
     }
+    if (auto pendingCancel = std::exchange(m_onCancel, {}); pendingCancel) {
+        pendingCancel();
+    }
+    m_onSecretSubmit = {};
     m_onConfirm = {};
-    m_unlockBusy = false;
+    m_secretBusy = false;
     clearBody();
     m_kind = kind;
 
@@ -721,8 +726,9 @@ void SystemDialogWindow::closeOverlay() {
     auto pendingShare = std::exchange(m_onScreenShareResult, {});
     auto pendingChooser = std::exchange(m_onAppChooserResult, {});
     auto pendingCancel = std::exchange(m_onCancel, {});
+    m_onSecretSubmit = {};
     m_onConfirm = {};
-    m_unlockBusy = false;
+    m_secretBusy = false;
     m_kind = DialogKind::None;
     closeDismissLayer();
 

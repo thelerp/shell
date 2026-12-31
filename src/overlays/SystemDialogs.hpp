@@ -4,6 +4,8 @@
 #include "overlays/OverlayUtils.hpp"
 #include "ui/ShellWindow.hpp"
 
+#include <lerp/kit/LucideIcons.hpp>
+
 #include <QImage>
 #include <QPointer>
 #include <QSize>
@@ -38,7 +40,20 @@ enum class DialogKind : std::uint8_t {
     AppChooser,
     ScreenShare,
     VolumeUnlock,
+    SecretPrompt,
     Confirm,
+};
+
+struct SecretPromptSpec {
+    lerp::kit::IconId icon = lerp::kit::IconId::ShieldLock;
+    QString title;
+    QString subtitle;
+    QString placeholder = QStringLiteral("Enter password...");
+    QString actionLabel = QStringLiteral("Authenticate");
+    QString busyLabel = QStringLiteral("Authenticating\u2026");
+    bool passwordMode = true;
+    std::function<void(QString)> onSubmit;
+    std::function<void()> onCancel;
 };
 
 class SystemDialogWindow : public OverlayWindowBase {
@@ -57,6 +72,10 @@ public:
                          const QString& requesterApp = {});
     [[nodiscard]] bool shareAllowRestore() const noexcept { return m_shareAllowRestore; }
     void openVolumeUnlock(QScreen* screen, const QString& objectPath, const QString& label);
+    void openSecretPrompt(QScreen* screen, const SecretPromptSpec& spec);
+    void setSecretPromptBusy(bool busy, const QString& busyLabel = {});
+    void showSecretPromptError(const QString& error);
+    void closeSecretPrompt();
     void openConfirm(QScreen* screen,
                      const QString& title,
                      const QString& message,
@@ -157,7 +176,8 @@ private:
     void populateScreenShareWindows();
     void startRegionPick();
     void acceptScreenShare();
-    void submitVolumeUnlock();
+    void openSecretDialogBody(QScreen* screen, DialogKind kind, const SecretPromptSpec& spec);
+    void submitSecretPrompt();
     void onUnlockFinished(const QString& op, const QString& target, bool ok, const QString& error);
 
     DialogKind m_kind = DialogKind::None;
@@ -210,7 +230,10 @@ private:
     QImage m_cachedWpThumb;
 
     QString m_unlockObjectPath;
-    bool m_unlockBusy = false;
+    bool m_secretBusy = false;
+    QString m_secretActionLabel;
+    QString m_secretBusyLabel;
+    std::function<void(QString)> m_onSecretSubmit;
 };
 
 } // namespace lerp::shell
