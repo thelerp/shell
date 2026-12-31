@@ -76,6 +76,7 @@ jobs:
                 cmake ninja-build g++ ccache pkgconf python3 binutils \
                 zlib1g-dev libwayland-dev libwayland-bin wayland-protocols \
                 libglib2.0-dev libpulse-dev libfreetype-dev \
+                libpolkit-agent-1-dev libpolkit-gobject-1-dev \
                 qt6-base-dev qt6-base-dev-tools qt6-base-private-dev \
                 qt6-declarative-dev qt6-declarative-private-dev \
                 qt6-shadertools-dev qt6-wayland-dev qt6-wayland-private-dev \

@@ -43,6 +43,13 @@ namespace sys {
 // Canonical wallpaper helpers.
 [[nodiscard]] QString findOppositeWallpaperSibling(const QString& currentPath, bool wantDark);
 
+inline void scrubSecret(QString& s) {
+    if (!s.isEmpty()) {
+        s.fill(QChar(u'\0'));
+        s.clear();
+    }
+}
+
 } // namespace sys
 
 // Coalesced, leak-free async QProcess runner.

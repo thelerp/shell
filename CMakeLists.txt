@@ -12,6 +12,7 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Network DBus Test)
 find_package(LerpKit REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+pkg_check_modules(POLKIT_AGENT QUIET IMPORTED_TARGET polkit-agent-1 polkit-gobject-1)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
 function(_lerp_find_protocol out_var sys_path vendored_name)
@@ -187,6 +188,10 @@ add_library(lerp_shell_platform STATIC
     src/platform/ForeignToplevelWayland.c
     src/platform/PortalBridge.hpp
     src/platform/PortalBridge.cpp
+    src/platform/PolkitAgent.hpp
+    src/platform/PolkitAgent.cpp
+    src/platform/NetworkSecretAgent.hpp
+    src/platform/NetworkSecretAgent.cpp
     src/platform/PrivacyMonitor.hpp
     src/platform/PrivacyMonitor.cpp
     src/platform/ShellSystemUtils.hpp
@@ -248,6 +253,10 @@ target_link_libraries(lerp_shell_platform
         Qt6::DBus
         PkgConfig::WAYLAND_CLIENT
 )
+if(TARGET PkgConfig::POLKIT_AGENT)
+    target_compile_definitions(lerp_shell_platform PRIVATE LERP_HAVE_POLKIT_AGENT=1)
+    target_link_libraries(lerp_shell_platform PRIVATE PkgConfig::POLKIT_AGENT)
+endif()
 
 lerp_apply_hardening(lerp_shell_platform)
 
